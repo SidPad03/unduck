@@ -42,7 +42,7 @@ final class AudioRouter {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
 
-    /// The render state is allocated on `queue` and sampled by the meter on main,
+    /// The render state is allocated on `queue` and its gain is set from main,
     /// so the pointer lives behind a lock. The audio thread does not go through
     /// this - it captures the raw pointer for the life of the IOProc, and the
     /// IOProc is always stopped and destroyed before the state is freed.
@@ -63,15 +63,16 @@ final class AudioRouter {
 
     /// Build the tap + aggregate + IOProc off the main thread. `excludeProcesses`
     /// = our own process object + the communication app(s), so their audio stays
-    /// on the normal path. `completion` runs on the main queue.
+    /// on the normal path. `gain` is linear (see `BackgroundLevel`); 0 is silence.
+    /// `completion` runs on the main queue.
     func start(excludeProcesses: [AudioObjectID],
-               boostDB: Float,
+               gain: Float,
                completion: @escaping (Result<Void, Error>) -> Void) {
         let duckDB = expectedDuckDB
         queue.async { [self] in
             let result: Result<Void, Error>
             do {
-                try buildGraph(excludeProcesses: excludeProcesses, boostDB: boostDB, duckDB: duckDB)
+                try buildGraph(excludeProcesses: excludeProcesses, gain: gain, duckDB: duckDB)
                 result = .success(())
             } catch {
                 result = .failure(error)
@@ -91,7 +92,7 @@ final class AudioRouter {
         queue.sync { teardown() }
     }
 
-    private func buildGraph(excludeProcesses: [AudioObjectID], boostDB: Float, duckDB: Float) throws {
+    private func buildGraph(excludeProcesses: [AudioObjectID], gain: Float, duckDB: Float) throws {
         teardown()   // idempotent; a rebuild always starts from a clean graph
 
         guard let outputDevice = CA.defaultOutputDevice, outputDevice != 0 else { throw RouterError.noOutputDevice }
@@ -147,7 +148,7 @@ final class AudioRouter {
         let deviceRate = CA.nominalSampleRate(aggregateID) ?? CA.nominalSampleRate(outputDevice) ?? 48_000
         let state = UnsafeMutablePointer<UnduckRenderState>.allocate(capacity: 1)
         let ceiling = powf(10.0, (duckDB - 0.5) / 20.0)
-        unduck_init(state, Float(deviceRate), powf(10.0, boostDB / 20.0), ceiling)
+        unduck_init(state, Float(deviceRate), gain, ceiling)
         stateLock.lock(); renderState = state; stateLock.unlock()
 
         // Where this device wants stereo content. Not always channels 0 and 1 -
@@ -225,7 +226,7 @@ final class AudioRouter {
             teardown(); throw RouterError.startFailed(startStatus)
         }
 
-        log.info("router started (agg=\(self.aggregateID), tap=\(self.tapID), boost=\(boostDB)dB, output=\(outputUID, privacy: .public))")
+        log.info("router started (agg=\(self.aggregateID), tap=\(self.tapID), gain=\(gain), output=\(outputUID, privacy: .public))")
     }
 
     /// Fail-open teardown: un-mute the media FIRST (destroy the tap) so a stall in
@@ -246,7 +247,7 @@ final class AudioRouter {
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = AudioObjectID(kAudioObjectUnknown)
         }
-        // Clear under the lock before freeing, so a concurrent meter read on main
+        // Clear under the lock before freeing, so a concurrent gain change on main
         // can never see a dangling pointer. The IOProc is already gone by here.
         stateLock.lock()
         let stale = renderState
@@ -255,22 +256,12 @@ final class AudioRouter {
         stale?.deallocate()
     }
 
-    // MARK: control + metering
+    // MARK: control
 
-    /// Safe from any thread.
-    func setBoost(dB: Float) {
-        let gain = powf(10.0, dB / 20.0)
+    /// Linear gain; the render core glides to it over ~20 ms. Safe from any thread.
+    func setGain(_ gain: Float) {
         withRenderState { ptr in
             if let ptr { unduck_set_gain(ptr, gain) }
-        }
-    }
-
-    /// One lock-guarded snapshot instead of two unsynchronised pointer reads.
-    /// Returns zeroes when no graph is up. Safe from any thread.
-    func meters() -> (peak: Float, limitDB: Float) {
-        withRenderState { ptr in
-            guard let ptr else { return (Float(0), Float(0)) }
-            return (ptr.pointee.peak, ptr.pointee.limitDB)
         }
     }
 

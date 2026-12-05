@@ -9,7 +9,7 @@ let package = Package(
         .target(
             name: "CUnduckRender"
         ),
-        // The menu-bar app.
+        // The app.
         .executableTarget(
             name: "Unduck",
             dependencies: ["CUnduckRender"]

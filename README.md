@@ -1,7 +1,7 @@
 # Unduck
 
-A macOS menu-bar utility that restores normal media volume during FaceTime and
-other VoIP calls. It works around the system-wide audio ducking caused by the
+A macOS utility that restores normal media volume during FaceTime and other VoIP
+calls. It works around the system-wide audio ducking caused by the
 VoiceProcessingIO audio unit, using a Core Audio process tap to re-inject media
 audio at a level you control while leaving the call audio untouched.
 
@@ -30,7 +30,7 @@ Phase 0 measurement is **done and passed** (`docs/spike-results.md`): on macOS
 speech), and a boosted signal survives Core Audio's float path. That's the green
 light for the inverse-gain strategy this app implements.
 
-- ✅ **Builds clean, packages to a `.pkg`, launches as a menu-bar agent.** (Verified locally.)
+- ✅ **Builds clean, packages to a `.pkg`, runs in the background with no menu-bar icon.** (Verified locally.)
 - ✅ **Plays correctly on outputs other than the built-in speakers.** Up to
   v0.1.6 anything else (a display, AirPlay, Bluetooth, headphones) came out
   garbled, because the IOProc assumed one buffer layout and got another. Fixed
@@ -45,8 +45,22 @@ light for the inverse-gain strategy this app implements.
 While a FaceTime call is active, Unduck taps every app's audio *except* the call,
 mutes the originals, and replays them boosted by ~the duck depth so they land back
 at a normal level after the system attenuates them. The caller's voice stays on
-the excluded, unducked path. A duck-aware limiter keeps loud content from clipping
-(with an honest "Limiting N dB" readout in the UI).
+the excluded, unducked path. A duck-aware limiter keeps loud content from clipping.
+
+Unduck has no menu-bar icon. It runs in the background and is driven from the
+keyboard:
+
+- **⌘ + Volume Up / Volume Down** during a call raises or lowers the *background*
+  audio - everything except the call - in sixteen steps, like the system volume.
+  The top step is as loud as before the call; the bottom is silence. Your Mac's
+  own volume doesn't move. Outside a call the keys are left to macOS.
+- Each press shows a **Dynamic Island**-style indicator that grows out of the
+  notch (or out of the top of the screen on a Mac without one) and folds back
+  away a moment later. *Compact* stays at menu-bar height; *Expanded* drops below
+  the notch with a label and a longer bar.
+- **Opening the app** shows its one window and puts Unduck in the Dock: call
+  status, the shortcuts, the island style and Open at Login. Closing the window
+  takes it out of the Dock again; Unduck keeps running. ⌘Q quits it.
 
 ## Architecture
 
@@ -58,11 +72,17 @@ Sources/
     BufferGeometry.swift  locates a channel in any AudioBufferList layout
     AudioRouter.swift   process tap + private aggregate device + IOProc (fail-open teardown)
     CallDetector.swift  polls FaceTime mic activity, debounced
-    AppModel.swift      state machine, settings, metering, launch-at-login, device/format-change rebuild
+    AppModel.swift      state machine, settings, launch-at-login, device/format-change rebuild
+    BackgroundLevel.swift  the sixteen background steps -> linear gain (and 0.1.x migration)
+    VolumeKeyMonitor.swift  CGEvent tap for ⌘ + Volume (needs Accessibility), on its own thread
+    Island/             the notch HUD: geometry, borderless panel, SwiftUI shape + content
+    SettingsWindow.swift  the window, and the Dock icon that comes and goes with it
+    SettingsView.swift  the window's SwiftUI content
     Updater.swift       self-update via the GitHub releases API
-    UnduckApp.swift     MenuBarExtra UI (Liquid Glass materials, media-boost slider, meter)
+    UnduckApp.swift     AppKit entry point, launch/reopen handling, main menu
 Resources/              Unduck.entitlements (hardened-runtime audio input)
-Tests/UnduckTests/      buffer geometry + DSP core against real device layouts
+Tests/UnduckTests/      buffer geometry + DSP core against real device layouts; level curve,
+                        volume-key decoding and island geometry
 phase0/                 the throwaway go/no-go measurement tool (see phase0/README.md)
 scripts/                icon + packaging + signing + release helpers (bump-cask.sh)
 .github/workflows/      build.yml (compile check) + release.yml (push to main -> signed, notarized release)
@@ -124,15 +144,24 @@ changed. After that the Developer ID signature stays the same across updates, so
 it won't ask again.
 
 ### First run
+- The window asks you to **allow Unduck to use the volume keys**: click **Open
+  System Settings…** and switch Unduck on under Privacy & Security ›
+  Accessibility. An app needs that permission to catch ⌘ + Volume before the
+  system does; Unduck listens for nothing else.
 - On the first call, macOS prompts for **System Audio Recording** - allow it (this
   is what lets Unduck capture and re-inject media audio; it's never recorded or sent anywhere).
-- **Show Unduck in** (in the popover): Menu Bar, Dock, or Both.
-- Toggle **Launch at login** if you want it always on.
-- Set **Media boost** to taste (defaults to ~25 dB, matching the measured duck).
+- Turn on **Open at Login** if you want it always on, and pick an **Island style**.
+
+### Coming from 0.1.x
+Updating from a menu-bar version works as before (in-app update, Homebrew, or the
+DMG). The menu-bar icon goes away and the window opens once to show where Unduck
+went. Your media boost carries over as the nearest background step. The
+"Activate automatically on calls" and "Show Unduck in" settings are gone: Unduck
+always restores background audio on a call, and only shows itself when opened.
 
 ## Updates
 
-**Check for Updates…** in the menu (and a quiet check at launch) reads the
+**Unduck › Check for Updates…** in the app menu (and a quiet check at launch) reads the
 [GitHub releases API](https://api.github.com/repos/SidPad03/unduck/releases/latest)
 and compares the tag to the running version. If it's newer, one click updates in
 place: Unduck downloads the `.dmg`, replaces its own bundle, and restarts. No

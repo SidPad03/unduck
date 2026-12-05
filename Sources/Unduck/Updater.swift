@@ -13,7 +13,7 @@ private let log = Logger(subsystem: "io.github.sidpad03.unduck", category: "Upda
 /// click and the app comes back on the new version.
 ///
 /// It used to download the `.pkg` and open the macOS Installer, which meant a
-/// five-step wizard and an admin prompt to update a menu-bar utility. The `.pkg`
+/// five-step wizard and an admin prompt to update a background utility. The `.pkg`
 /// is still published for fresh installs, and is still used as a fallback when a
 /// release has no DMG or when the bundle can't be replaced without privileges.
 ///

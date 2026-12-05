@@ -1,42 +1,11 @@
 import Foundation
 import Combine
 import AppKit
-import SwiftUI
 import CoreAudio
 import ServiceManagement
 import OSLog
 
 private let log = Logger(subsystem: "io.github.sidpad03.unduck", category: "AppModel")
-
-/// Fast-changing meter state, deliberately kept OUT of `AppModel`.
-///
-/// `@Published` fires `objectWillChange` on *every* assignment, including one
-/// that writes back an identical value. Publishing the meter from `AppModel` at
-/// 10 Hz therefore invalidated every view observing the model - including the
-/// whole `MenuBarExtra` scene - ten times a second, forever, whether or not
-/// anything had changed or anything was even on screen. Isolating it here means a
-/// meter tick can only ever redraw the meter.
-@MainActor
-final class MeterModel: ObservableObject {
-    @Published private(set) var level: Double = 0        // 0 to 1 for the UI bar
-    @Published private(set) var limitingDB: Double = 0   // honest "limiting N dB" readout
-
-    func update(level newLevel: Double, limitingDB newLimitingDB: Double) {
-        if isChange(from: level, to: newLevel, epsilon: 0.005) { level = newLevel }
-        if isChange(from: limitingDB, to: newLimitingDB, epsilon: 0.05) { limitingDB = newLimitingDB }
-    }
-
-    func reset() {
-        if level != 0 { level = 0 }
-        if limitingDB != 0 { limitingDB = 0 }
-    }
-
-    /// Ignore wiggle too small to see, but always honour a return to exactly zero
-    /// so the bar can't get stranded just above the floor.
-    private func isChange(from old: Double, to new: Double, epsilon: Double) -> Bool {
-        new == 0 ? old != 0 : abs(new - old) > epsilon
-    }
-}
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -45,25 +14,23 @@ final class AppModel: ObservableObject {
         case idle, arming, active, error(String), unsupportedOS
     }
 
-    enum Appearance: String { case menuBar, dock, both }
-
-    /// Single shared instance so the AppDelegate (Dock reopen) reaches the same model.
+    /// Single shared instance so the AppDelegate and the settings window reach the same model.
     static let shared = AppModel()
 
     // Persisted settings. Each `didSet` guards on an actual change: SwiftUI writes
-    // bindings back freely, and the side effects here (activation policy changes,
-    // Service Management registration) are far too expensive to run on a no-op.
-    @Published var autoActivate: Bool {
+    // bindings back freely, and the side effects (Service Management
+    // registration, a gain change on the audio thread) shouldn't run on a no-op.
+    @Published var level: Int {
         didSet {
-            guard autoActivate != oldValue else { return }
-            defaults.set(autoActivate, forKey: "autoActivate")
+            guard level != oldValue else { return }
+            defaults.set(level, forKey: Keys.level)
+            router.setGain(BackgroundLevel.gain(level: level, duckDB: duckDB))
         }
     }
-    @Published var boostDB: Double {
+    @Published var islandStyle: IslandStyle {
         didSet {
-            guard boostDB != oldValue else { return }
-            defaults.set(boostDB, forKey: "boostDB")
-            router.setBoost(dB: Float(boostDB))
+            guard islandStyle != oldValue else { return }
+            defaults.set(islandStyle.rawValue, forKey: Keys.islandStyle)
         }
     }
     @Published var launchAtLogin: Bool {
@@ -72,44 +39,52 @@ final class AppModel: ObservableObject {
             applyLaunchAtLogin(launchAtLogin)
         }
     }
-    @Published var appearance: Appearance {
-        didSet {
-            guard appearance != oldValue else { return }
-            defaults.set(appearance.rawValue, forKey: "appearance")
-            applyAppearance()
-            if appearance == .dock { showControls() }   // don't strand the user with no menu-bar icon
-        }
-    }
 
     // Live state
-    @Published private(set) var state: SessionState = .idle
+    @Published private(set) var state: SessionState = .idle {
+        didSet { updateIntercept() }
+    }
+    /// What the settings window says: on a call or not. Routing details stay out of it.
+    @Published private(set) var isOnCall = false
+    /// Accessibility permission, which ⌘ + Volume needs.
+    @Published private(set) var volumeKeysAllowed = false
 
-    /// Meter readings land here rather than on `self` - see `MeterModel`.
-    let meter = MeterModel()
+    /// While the settings window is in front, ⌘ + Volume previews the island and
+    /// sets the level for the next call even when there is no call.
+    var settingsFocused = false {
+        didSet { if settingsFocused != oldValue { updateIntercept() } }
+    }
 
-    /// Estimated system duck depth (from the Phase 0 measurement). Drives the limiter ceiling.
+    /// Estimated system duck depth (from the Phase 0 measurement). Full level and
+    /// the limiter ceiling both derive from it.
     let duckDB: Float = 25.0
 
     let updater = Updater()
 
+    private enum Keys {
+        static let level = "backgroundLevel"
+        static let islandStyle = "islandStyle"
+        /// Settings that 0.1.x kept and this version replaced or dropped.
+        static let legacyBoostDB = "boostDB"
+        static let legacy = ["boostDB", "autoActivate", "appearance"]
+    }
+
     private let defaults = UserDefaults.standard
     private let detector = CallDetector()
     private let router = AudioRouter()
-    private let meterInterval: TimeInterval = 0.1
-    private var meterTimer: DispatchSourceTimer?
+    private let island = IslandController()
+    private let keys = VolumeKeyMonitor()
+    private var trustTimer: Timer?
     private var deviceListenerInstalled = false
     private var observedDevice = AudioObjectID(kAudioObjectUnknown)
     private var formatListener: AudioObjectPropertyListenerBlock?
     private var rebuildPending = false
     private var lastExclude: [AudioObjectID] = []
-    private var lastComm: [AudioObjectID] = []
     private var armFailedThisCall = false
-    private var manualSuppress = false   // user turned it off by hand; do not auto re-arm until the call ends
     private var applyingLaunchAtLogin = false
-    private var controlsWindow: NSWindow?
 
     /// Main-thread view of whether the audio graph is up. The router builds and
-    /// tears down asynchronously now, so it can no longer be asked synchronously.
+    /// tears down asynchronously, so it can't be asked synchronously.
     private var routerRunning = false
 
     /// Bumped by every arm/disarm, so a completion from a superseded operation is
@@ -119,16 +94,23 @@ final class AppModel: ObservableObject {
     var isActive: Bool { state == .active }
 
     var isSupportedOS: Bool {
-        // Real routing needs the 26.1 aggregate-sample-rate fix (spec section 3.4). You are on 26.5.
+        // Real routing needs the 26.1 aggregate-sample-rate fix (spec section 3.4).
         if #available(macOS 26.1, *) { return true } else { return false }
     }
 
     init() {
-        defaults.register(defaults: ["autoActivate": true, "boostDB": 25.0, "appearance": Appearance.menuBar.rawValue])
-        autoActivate = defaults.bool(forKey: "autoActivate")
-        boostDB = defaults.double(forKey: "boostDB")
+        defaults.register(defaults: [Keys.level: BackgroundLevel.full,
+                                     Keys.islandStyle: IslandStyle.compact.rawValue])
+        // An update from 0.1.x carries its boost (in dB) over as the nearest level.
+        if defaults.object(forKey: Keys.level) == nil,
+           let boost = defaults.object(forKey: Keys.legacyBoostDB) as? Double {
+            defaults.set(BackgroundLevel.level(fromBoostDB: boost, duckDB: duckDB), forKey: Keys.level)
+        }
+        Keys.legacy.forEach(defaults.removeObject(forKey:))
+
+        level = BackgroundLevel.clamp(defaults.integer(forKey: Keys.level))
+        islandStyle = IslandStyle(rawValue: defaults.string(forKey: Keys.islandStyle) ?? "") ?? .compact
         launchAtLogin = (SMAppService.mainApp.status == .enabled)
-        appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .menuBar
 
         router.expectedDuckDB = duckDB
         AudioRouter.sweepOrphans()   // clean up anything a prior crash left muted or aggregated
@@ -138,50 +120,82 @@ final class AppModel: ObservableObject {
         detector.onChange = { [weak self] active, comm in self?.handleCall(active: active, comm: comm) }
         detector.start()
         installDeviceListener()
-        // The meter timer runs only while the graph is up - see arm()/disarm().
+
+        keys.onStep = { [weak self] delta in self?.step(delta) }
+        refreshVolumeKeyAccess()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.updater.check(interactive: false) }
 
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.shutDown() }
         }
+        // Coming back from System Settings is when permission usually changes.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshVolumeKeyAccess() }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             // Must actually be down before the machine sleeps, so this one waits.
             MainActor.assumeIsolated { self?.disarm(synchronously: true) }
         }
+    }
 
-        applyAppearance()
+    // MARK: background level and the island
+
+    /// ⌘ + Volume. The island shows even at the ends of the range, so a press
+    /// never goes unanswered.
+    private func step(_ delta: Int) {
+        level = BackgroundLevel.clamp(level + delta)
+        island.show(.level(level), style: islandStyle)
+    }
+
+    /// Picking a style in the settings window shows it straight away.
+    func previewIsland() {
+        island.show(.level(level), style: islandStyle)
+    }
+
+    /// The keys are ours while background audio is being restored, and while the
+    /// settings window is in front (to preview). Otherwise ⌘ + Volume is left to
+    /// the system.
+    private func updateIntercept() {
+        keys.setIntercepting(state == .active || settingsFocused)
+    }
+
+    // MARK: volume key permission
+
+    func requestVolumeKeyAccess() {
+        keys.requestAccess()
+        refreshVolumeKeyAccess()
+    }
+
+    /// Polls only while permission is missing: there is no notification for it.
+    func refreshVolumeKeyAccess() {
+        let trusted = keys.isTrusted
+        if trusted { keys.start() }
+        if volumeKeysAllowed != trusted { volumeKeysAllowed = trusted }
+        if trusted {
+            trustTimer?.invalidate()
+            trustTimer = nil
+        } else if trustTimer == nil {
+            trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVolumeKeyAccess() }
+            }
+        }
     }
 
     // MARK: call handling
 
     private func handleCall(active: Bool, comm: [AudioObjectID]) {
+        if isOnCall != active { isOnCall = active }
         guard isSupportedOS else { return }
-        lastComm = comm
         if active {
             let exclude = excludeList(comm: comm)
             if routerRunning {
                 if exclude != lastExclude { arm(exclude: exclude) }
-            } else if autoActivate, !manualSuppress, !armFailedThisCall {
+            } else if !armFailedThisCall {
                 arm(exclude: exclude)
             }
         } else {
             armFailedThisCall = false
-            manualSuppress = false
-            disarm()
-        }
-    }
-
-    /// Manual on/off from the menu. Overrides auto for the current call.
-    func setManual(_ on: Bool) {
-        guard isSupportedOS else { return }
-        if on {
-            manualSuppress = false
-            armFailedThisCall = false
-            let comm = lastComm.isEmpty ? detector.currentCommProcesses() : lastComm
-            if !routerRunning { arm(exclude: excludeList(comm: comm)) }
-        } else {
-            manualSuppress = true      // block auto re-arm until the call ends
             disarm()
         }
     }
@@ -193,24 +207,23 @@ final class AppModel: ObservableObject {
     }
 
     /// Build (or rebuild) the graph. The HAL work happens off the main thread; the
-    /// UI flips to `.arming` immediately and settles when the completion lands.
+    /// state flips to `.arming` immediately and settles when the completion lands.
     private func arm(exclude: [AudioObjectID]) {
         opToken &+= 1
         let token = opToken
         state = .arming
-        router.start(excludeProcesses: exclude, boostDB: Float(boostDB)) { [weak self] result in
+        router.start(excludeProcesses: exclude, gain: BackgroundLevel.gain(level: level, duckDB: duckDB)) { [weak self] result in
             guard let self, token == self.opToken else { return }   // superseded
             switch result {
             case .success:
                 self.lastExclude = exclude
                 self.routerRunning = true
                 self.state = .active
-                self.startMeter()
             case .failure(let error):
                 self.armFailedThisCall = true
                 self.routerRunning = false
                 self.state = .error("\(error)")
-                self.stopMeter()
+                self.island.show(.failed, style: self.islandStyle, for: 3)
                 log.error("arm failed: \(String(describing: error), privacy: .public)")
             }
         }
@@ -219,8 +232,7 @@ final class AppModel: ObservableObject {
     private func disarm(synchronously: Bool = false) {
         opToken &+= 1          // invalidate any arm still in flight
         routerRunning = false
-        stopMeter()
-        state = .idle
+        if state != .unsupportedOS { state = .idle }
         // Teardown is serialised behind any in-flight build on the router's own
         // queue, so ordering holds even if a start is still running.
         if synchronously { router.stopSynchronously() } else { router.stop() }
@@ -305,40 +317,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: metering
-
-    /// Runs only while the graph is up. A dispatch timer rather than a `Timer` so
-    /// it keeps ticking in event-tracking run loop modes - the meter stays live
-    /// while the user is dragging the slider.
-    private func startMeter() {
-        guard meterTimer == nil else { return }
-        let ceiling = powf(10.0, (duckDB - 0.5) / 20.0)
-        let t = DispatchSource.makeTimerSource(queue: .main)
-        t.schedule(deadline: .now() + meterInterval, repeating: meterInterval, leeway: .milliseconds(20))
-        t.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let (peak, limiting) = self.router.meters()
-                self.meter.update(level: Double(min(1, max(0, peak / ceiling))),
-                                  limitingDB: Double(limiting))
-            }
-        }
-        meterTimer = t
-        t.resume()
-    }
-
-    private func stopMeter() {
-        meterTimer?.cancel()
-        meterTimer = nil
-        meter.reset()
-    }
-
     // MARK: launch at login
 
     private func applyLaunchAtLogin(_ on: Bool) {
         // SMAppService register/unregister is a synchronous XPC round-trip to
-        // servicemanagementd, so it does not belong on the main thread - that was
-        // the stall you felt when flipping the switch.
+        // servicemanagementd, so it does not belong on the main thread.
         Task.detached(priority: .utility) {
             do {
                 if on { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() }
@@ -356,59 +339,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: appearance (Dock / menu bar / both)
-
-    func applyAppearance() {
-        // setActivationPolicy round-trips to the window server; skip it when the
-        // policy already matches (this is called on launch as well as on change).
-        let policy: NSApplication.ActivationPolicy = (appearance == .menuBar) ? .accessory : .regular
-        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
-        if appearance == .menuBar { controlsWindow?.orderOut(nil) }
-    }
-
-    /// Show the controls in a real window. Used when the menu-bar icon is hidden
-    /// (Dock-only) or when the user clicks the Dock icon.
-    func showControls() {
-        if controlsWindow == nil {
-            let host = NSHostingController(rootView: PopoverView().environmentObject(self))
-            host.sizingOptions = [.preferredContentSize]
-            let w = NSWindow(contentViewController: host)
-            w.title = "Unduck"
-            w.styleMask = [.titled, .closable, .miniaturizable]
-            w.isReleasedWhenClosed = false
-            controlsWindow = w
-        }
-        controlsWindow?.center()
-        controlsWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
     // MARK: teardown
 
     func shutDown() {
-        stopMeter()
         detector.stop()
         // Blocking: the process must not exit with the tap still installed, or
         // every media app stays muted.
         router.stopSynchronously()
-    }
-
-    var statusText: String {
-        switch state {
-        case .idle:          return "Waiting for a call"
-        case .arming:        return "Starting"
-        case .active:        return "On a call, media unducked"
-        case .error(let m):  return "Error: \(m)"
-        case .unsupportedOS: return "Needs macOS 26.1 or later"
-        }
-    }
-
-    /// Small state glyph shown inside the popover (the menu-bar icon itself is the duck).
-    var menuBarSymbol: String {
-        switch state {
-        case .active:                return "speaker.wave.2.fill"
-        case .error, .unsupportedOS: return "exclamationmark.triangle"
-        default:                     return "speaker.wave.2"
-        }
     }
 }
