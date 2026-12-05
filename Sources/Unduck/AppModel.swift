@@ -94,8 +94,9 @@ final class AppModel: ObservableObject {
     var isActive: Bool { state == .active }
 
     var isSupportedOS: Bool {
-        // Real routing needs the 26.1 aggregate-sample-rate fix (spec section 3.4).
-        if #available(macOS 26.1, *) { return true } else { return false }
+        // Process taps and tap-backed aggregate devices exist from 14.2. On 14.x
+        // watch the logs for a tap/device sample-rate mismatch (spec section 3.4).
+        if #available(macOS 14.2, *) { return true } else { return false }
     }
 
     init() {

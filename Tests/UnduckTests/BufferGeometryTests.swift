@@ -304,3 +304,44 @@ struct RenderGeometryTests {
         }
     }
 }
+
+/// The aggregate's input is the output device's own inputs followed by the
+/// tap. On a device with inputs, reading from channel 0 played the microphone
+/// back instead of the media.
+@Suite("Finding the tap in the aggregate's input")
+struct TapInputTests {
+    @Test("No device inputs: the tap is channels 0 and 1")
+    func speakers() {
+        #expect(tapInputOffset(deviceInputs: 0, aggregateInputs: 2) == 0)
+    }
+
+    @Test("A device with inputs: the tap comes after them")
+    func audioInterface() {
+        #expect(tapInputOffset(deviceInputs: 2, aggregateInputs: 4) == 2)
+        #expect(tapInputOffset(deviceInputs: 1, aggregateInputs: 3) == 1)   // mono headset mic
+    }
+
+    @Test("If the aggregate leaves the device's inputs out, the tap is still its last pair")
+    func aggregateWithoutDeviceInputs() {
+        #expect(tapInputOffset(deviceInputs: 2, aggregateInputs: 2) == 0)
+    }
+
+    @Test("If the aggregate's count can't be read, fall back to the device's")
+    func unreadableAggregate() {
+        #expect(tapInputOffset(deviceInputs: 2, aggregateInputs: 0) == 2)
+        #expect(tapInputOffset(deviceInputs: 0, aggregateInputs: 0) == 0)
+    }
+
+    @Test("The offset lands on the tap's buffer, not the microphone's")
+    func locatesTapBuffer() {
+        // Interface inputs as one 2ch interleaved buffer, then the tap's 2ch buffer.
+        let input = TestBufferList(channelsPerBuffer: [2, 2], frames: 64)
+        let offset = tapInputOffset(deviceInputs: 2, aggregateInputs: 4)
+        let left = locateChannel(input.list, offset)
+        let right = locateChannel(input.list, offset + 1)
+        let tapBase = input.list[1].mData?.assumingMemoryBound(to: Float.self)
+        #expect(left.base == tapBase)
+        #expect(right.base == tapBase.map { $0 + 1 })
+        #expect(left.stride == 2 && left.frames == 64)
+    }
+}

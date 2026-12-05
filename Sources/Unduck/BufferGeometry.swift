@@ -60,3 +60,14 @@ func silenceBuffers(_ list: UnsafeMutableAudioBufferListPointer) {
         if let data = list[i].mData { memset(data, 0, Int(list[i].mDataByteSize)) }
     }
 }
+
+/// Where the process tap's stereo pair starts in the aggregate's input.
+///
+/// The aggregate lists its sub-device's own inputs first and the tap after
+/// them, so on an output device that also has inputs (an audio interface, a
+/// headset in call mode) channel 0 is the microphone, not the media. The tap is
+/// the last two input channels. The aggregate's own count is trusted when it
+/// has one; the device's input count is the fallback when it can't be read.
+func tapInputOffset(deviceInputs: Int, aggregateInputs: Int) -> Int {
+    aggregateInputs >= 2 ? aggregateInputs - 2 : max(0, deviceInputs)
+}

@@ -167,7 +167,7 @@ jobs:
           VERSION="${{ steps.v.outputs.version }}"
           TAG="${{ steps.v.outputs.tag }}"
           NOTES=$(cat <<'EOF'
-          Native arm64 build for macOS 26.1+.
+          Native arm64 build for macOS 14.2+.
 
           **Install with Homebrew**
 
