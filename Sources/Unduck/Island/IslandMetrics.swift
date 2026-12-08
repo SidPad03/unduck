@@ -1,10 +1,12 @@
 import CoreGraphics
 
+/// What the island shows beside the speaker. Either way it grows sideways out
+/// of the notch and stays at menu-bar height.
 enum IslandStyle: String, CaseIterable {
-    /// Grows sideways out of the notch and stays at menu-bar height.
-    case compact
-    /// Drops below the notch with a label, the level and a full-width bar.
-    case expanded
+    /// A level bar.
+    case bar
+    /// The level as a percentage.
+    case percentage
 }
 
 enum IslandContent: Equatable {
@@ -29,8 +31,6 @@ struct IslandMetrics: Equatable {
 
     static let virtualNotchWidth: CGFloat = 180
     static let fallbackMenuBarHeight: CGFloat = 24
-    /// The extra height the expanded style drops below the band.
-    static let dropHeight: CGFloat = 50
     /// The little outward curves where the island meets the top of the screen.
     static let earRadius: CGFloat = 8
 
@@ -54,39 +54,32 @@ struct IslandMetrics: Equatable {
     }
 
     /// How far the island reaches past each side of the notch. Content lives in
-    /// these wings (or below the band): nothing can be drawn under the camera.
-    func wing(style: IslandStyle, content: IslandContent) -> CGFloat {
-        switch (style, content) {
-        case (.compact, .level):   return 64
-        case (.compact, .failed):  return 112
-        case (.expanded, _):       return 92
+    /// these wings: nothing can be drawn under the camera. The bar and a
+    /// percentage take the same room, so switching styles doesn't resize it.
+    func wing(content: IslandContent) -> CGFloat {
+        switch content {
+        case .level:  return 64
+        case .failed: return 112
         }
     }
 
     /// The island's body, ears not included.
-    func size(style: IslandStyle, content: IslandContent, open: Bool) -> CGSize {
+    func size(content: IslandContent, open: Bool) -> CGSize {
         guard open else {
             return CGSize(width: notchWidth, height: hasNotch ? bandHeight : 0)
         }
-        let width = notchWidth + 2 * wing(style: style, content: content)
-        switch style {
-        case .compact:  return CGSize(width: width, height: bandHeight)
-        case .expanded: return CGSize(width: width, height: bandHeight + Self.dropHeight)
-        }
+        return CGSize(width: notchWidth + 2 * wing(content: content), height: bandHeight)
     }
 
-    func bottomRadius(style: IslandStyle, open: Bool) -> CGFloat {
+    func bottomRadius(open: Bool) -> CGFloat {
         guard open else { return hasNotch ? min(10, bandHeight / 3) : 0 }
-        switch style {
-        case .compact:  return min(14, bandHeight / 2)
-        case .expanded: return 24
-        }
+        return min(14, bandHeight / 2)
     }
 
     /// The panel the island is drawn in: big enough for its largest state, so
     /// the panel never has to move or resize while the island animates.
     var canvasSize: CGSize {
         let widest = notchWidth + 2 * 112 + 2 * Self.earRadius
-        return CGSize(width: widest + 24, height: bandHeight + Self.dropHeight + 8)
+        return CGSize(width: widest + 24, height: bandHeight + 8)
     }
 }

@@ -5,15 +5,22 @@
 #ifndef UNDUCK_RENDER_H
 #define UNDUCK_RENDER_H
 
+// Below this the gain ramp treats the level as silence: a fade to zero ends
+// here, and a fade up from zero starts here. 40 dB under the ducked level is
+// inaudible, and starting a fade there rather than at -inf keeps it from
+// spending most of its time crossing levels no one can hear.
+#define UNDUCK_GAIN_FLOOR 0.01f
+
 typedef struct UnduckRenderState {
     float sampleRate;
-    float targetGain;     // desired linear gain (UI thread writes this)
-    float currentGain;    // one-pole-smoothed gain (audio thread)
+    float targetGain;     // linear gain the ramp is heading for (UI thread writes this)
+    float rampUp;         // per-sample multiplier while the gain rises (> 1)
+    float rampDown;       // per-sample multiplier while it falls (< 1)
+    float currentGain;    // where the ramp is now (audio thread; readable for a fade's progress)
     float ceilingLinear;  // limiter ceiling in OUR (boosted) output domain
     float envelope;       // limiter gain-reduction state, 1.0 = no reduction
     // one-pole coefficients, derived from sampleRate once in unduck_init so the
     // callback never has to call expf():
-    float gainCoeff;      // ~20 ms gain glide (no zipper)
     float atkCoeff;       // ~2 ms limiter attack
     float relCoeff;       // ~120 ms limiter release
     // published for the UI (audio thread writes, UI reads - relaxed, fine for meters):
@@ -35,8 +42,14 @@ typedef struct UnduckRenderState {
 typedef struct UnduckSrc { const float* base; int stride; } UnduckSrc;
 typedef struct UnduckDst { float*       base; int stride; } UnduckDst;
 
+// Starts AT gainLinear, with nothing to ramp.
 void unduck_init(UnduckRenderState* s, float sampleRate, float gainLinear, float ceilingLinear);
-void unduck_set_gain(UnduckRenderState* s, float gainLinear);
+
+// Heads for gainLinear at dbPerSecond. The ramp is linear in dB, so loudness
+// moves at an even rate whatever the distance; nothing here ever steps. A
+// rate of zero or less moves as fast as it can without a click. Any thread.
+void unduck_set_gain(UnduckRenderState* s, float gainLinear, float dbPerSecond);
+
 void unduck_set_ceiling(UnduckRenderState* s, float ceilingLinear);
 
 // Applies gain + limiting to a stereo source and writes it to a stereo sink.

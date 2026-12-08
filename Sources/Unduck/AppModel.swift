@@ -24,7 +24,9 @@ final class AppModel: ObservableObject {
         didSet {
             guard level != oldValue else { return }
             defaults.set(level, forKey: Keys.level)
-            router.setGain(BackgroundLevel.gain(level: level, duckDB: duckDB))
+            // With the call's mic down the gain is heading back to normal, and a
+            // new level waits for the mic (or the next call) to come back.
+            if micLive { router.setGain(callGain, dbPerSecond: Ramp.step) }
         }
     }
     @Published var islandStyle: IslandStyle {
@@ -83,6 +85,14 @@ final class AppModel: ObservableObject {
     private var armFailedThisCall = false
     private var applyingLaunchAtLogin = false
 
+    /// Whether the call's microphone is running. It stops the moment a call
+    /// ends, which is when the system lifts its duck - a second or two before
+    /// the call is reported over - so the boost follows this, not the call.
+    private var micLive = false
+    /// The second half of the release when the mic stops: easing from the
+    /// in-call level to the normal one. Cancelled if anything else happens first.
+    private var easeBackWork: DispatchWorkItem?
+
     /// Main-thread view of whether the audio graph is up. The router builds and
     /// tears down asynchronously, so it can't be asked synchronously.
     private var routerRunning = false
@@ -101,7 +111,7 @@ final class AppModel: ObservableObject {
 
     init() {
         defaults.register(defaults: [Keys.level: BackgroundLevel.full,
-                                     Keys.islandStyle: IslandStyle.compact.rawValue])
+                                     Keys.islandStyle: IslandStyle.bar.rawValue])
         // An update from 0.1.x carries its boost (in dB) over as the nearest level.
         if defaults.object(forKey: Keys.level) == nil,
            let boost = defaults.object(forKey: Keys.legacyBoostDB) as? Double {
@@ -110,7 +120,8 @@ final class AppModel: ObservableObject {
         Keys.legacy.forEach(defaults.removeObject(forKey:))
 
         level = BackgroundLevel.clamp(defaults.integer(forKey: Keys.level))
-        islandStyle = IslandStyle(rawValue: defaults.string(forKey: Keys.islandStyle) ?? "") ?? .compact
+        // 0.2.x stored "compact" or "expanded"; both start out as the bar.
+        islandStyle = IslandStyle(rawValue: defaults.string(forKey: Keys.islandStyle) ?? "") ?? .bar
         launchAtLogin = (SMAppService.mainApp.status == .enabled)
 
         router.expectedDuckDB = duckDB
@@ -119,6 +130,7 @@ final class AppModel: ObservableObject {
         if !isSupportedOS { state = .unsupportedOS }
 
         detector.onChange = { [weak self] active, comm in self?.handleCall(active: active, comm: comm) }
+        detector.onMicChange = { [weak self] on in self?.handleMic(on: on) }
         detector.start()
         installDeviceListener()
 
@@ -185,10 +197,21 @@ final class AppModel: ObservableObject {
 
     // MARK: call handling
 
+    /// The background gain for the current level while the system is ducking.
+    private var callGain: Float { BackgroundLevel.gain(level: level, duckDB: duckDB) }
+
     private func handleCall(active: Bool, comm: [AudioObjectID]) {
+        let starting = active && !isOnCall
         if isOnCall != active { isOnCall = active }
         guard isSupportedOS else { return }
         if active {
+            if starting {
+                // The system has just ducked everything. The graph takes over at
+                // that ducked level and restores from there.
+                micLive = true
+                cancelEaseBack()
+                router.setGain(callGain, dbPerSecond: Ramp.restore)
+            }
             let exclude = excludeList(comm: comm)
             if routerRunning {
                 if exclude != lastExclude { arm(exclude: exclude) }
@@ -197,8 +220,42 @@ final class AppModel: ObservableObject {
             }
         } else {
             armFailedThisCall = false
+            micLive = false
             disarm()
         }
+    }
+
+    /// The call's microphone stopped or came back, reported the moment it
+    /// happens rather than after the call-end debounce.
+    ///
+    /// Stopping nearly always means the call just ended, and the system lifted
+    /// its duck at that instant: every millisecond at full boost from here is
+    /// ~25 dB too loud. So the gain drops at once to where the background sat
+    /// during the call (unity at the full level), and then eases on up to the
+    /// normal level the system plays once the graph is gone, so even a lowered
+    /// background comes back gradually. If the mic was only blinking, it
+    /// restores again when it comes back.
+    private func handleMic(on: Bool) {
+        guard isOnCall, isSupportedOS, micLive != on else { return }
+        micLive = on
+        cancelEaseBack()
+        if on {
+            router.setGain(callGain, dbPerSecond: Ramp.restore)
+            return
+        }
+        router.setGain(BackgroundLevel.gain(level: level, duckDB: 0), dbPerSecond: Ramp.release)
+        let easeBack = DispatchWorkItem { [weak self] in
+            guard let self, !self.micLive else { return }
+            self.router.setGain(1, dbPerSecond: Ramp.restore)
+        }
+        easeBackWork = easeBack
+        // The release covers the full 25 dB in 100 ms.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: easeBack)
+    }
+
+    private func cancelEaseBack() {
+        easeBackWork?.cancel()
+        easeBackWork = nil
     }
 
     private func excludeList(comm: [AudioObjectID]) -> [AudioObjectID] {
@@ -213,7 +270,8 @@ final class AppModel: ObservableObject {
         opToken &+= 1
         let token = opToken
         state = .arming
-        router.start(excludeProcesses: exclude, gain: BackgroundLevel.gain(level: level, duckDB: duckDB)) { [weak self] result in
+        log.notice("arming (\(exclude.count) processes excluded)")
+        router.start(excludeProcesses: exclude) { [weak self] result in
             guard let self, token == self.opToken else { return }   // superseded
             switch result {
             case .success:
@@ -232,6 +290,8 @@ final class AppModel: ObservableObject {
 
     private func disarm(synchronously: Bool = false) {
         opToken &+= 1          // invalidate any arm still in flight
+        if routerRunning { log.notice("disarming") }
+        cancelEaseBack()
         routerRunning = false
         if state != .unsupportedOS { state = .idle }
         // Teardown is serialised behind any in-flight build on the router's own
@@ -251,7 +311,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.observeOutputFormat()      // follow the new device
                 guard self.routerRunning else { return }
-                log.info("default output changed, rebuilding router")
+                log.notice("default output changed, rebuilding router")
                 self.requestRebuild()
             }
         }
@@ -283,7 +343,7 @@ final class AppModel: ObservableObject {
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, self.routerRunning else { return }
-                log.info("output device format changed, rebuilding router")
+                log.notice("output device format changed, rebuilding router")
                 self.requestRebuild()
             }
         }

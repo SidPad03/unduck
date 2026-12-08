@@ -199,14 +199,21 @@ private struct IslandStyleTile: View {
                             RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 2.5).padding(-2)
                         }
                     }
-                Text(style == .compact ? "Compact" : "Expanded")
+                Text(title)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(style == .compact ? "Compact island" : "Expanded island")
+        .accessibilityLabel(style == .bar ? "Island with a level bar" : "Island with a percentage")
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private var title: String {
+        switch style {
+        case .bar:        return "Bar"
+        case .percentage: return "Percentage"
+        }
     }
 
     private var thumbnail: some View {
@@ -215,34 +222,22 @@ private struct IslandStyleTile: View {
                                     Color(red: 0x1E / 255, green: 0x28 / 255, blue: 0x35 / 255)],
                            center: UnitPoint(x: 0.3, y: 0), startRadius: 0, endRadius: 150)
             Rectangle().fill(Color.black.opacity(0.3)).frame(height: 12)
-            if style == .compact {
-                UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5)
-                    .fill(Color.black)
-                    .frame(width: 92, height: 12)
-                    .overlay {
-                        HStack {
-                            Image(systemName: "speaker.wave.2.fill").font(.system(size: 6, weight: .bold))
-                            Spacer()
+            UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5)
+                .fill(Color.black)
+                .frame(width: 92, height: 12)
+                .overlay {
+                    HStack {
+                        Image(systemName: "speaker.wave.2.fill").font(.system(size: 6, weight: .bold))
+                        Spacer()
+                        switch style {
+                        case .bar:
                             miniBar(width: 18, height: 2)
+                        case .percentage:
+                            Text("75%").font(.system(size: 6.5, weight: .bold)).monospacedDigit()
                         }
-                        .padding(.horizontal, 7)
                     }
-            } else {
-                UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
-                    .fill(Color.black)
-                    .frame(width: 100, height: 28)
-                    .overlay(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Capsule().fill(Color.white.opacity(0.7)).frame(width: 22, height: 2)
-                            HStack(spacing: 5) {
-                                Image(systemName: "speaker.wave.2.fill").font(.system(size: 6, weight: .bold))
-                                miniBar(width: nil, height: 3)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.top, 3)
-                    }
-            }
+                    .padding(.horizontal, 7)
+                }
         }
         .foregroundStyle(.white)
         .accessibilityHidden(true)

@@ -55,9 +55,15 @@ keyboard:
   The top step is as loud as before the call; the bottom is silence. Your Mac's
   own volume doesn't move. Outside a call the keys are left to macOS.
 - Each press shows a **Dynamic Island**-style indicator that grows out of the
-  notch (or out of the top of the screen on a Mac without one) and folds back
-  away a moment later. *Compact* stays at menu-bar height; *Expanded* drops below
-  the notch with a label and a longer bar.
+  notch (or out of the top of the screen on a Mac without one), stays at
+  menu-bar height, and folds back away a moment later. It shows the level as a
+  *Bar* or as a *Percentage*, whichever you pick in the window.
+- **Nothing Unduck does to the level is a jump.** When a call starts, the
+  background comes back up from the ducked level over a second or two. When it
+  ends, Unduck reacts to the call's microphone stopping (within tens of
+  milliseconds; that is the moment macOS lifts its duck) and takes the boost
+  away in a tenth of a second, then eases a lowered background back to normal.
+  A rebuild (a new output device, say) fades out and back in.
 - **Opening the app** shows its one window and puts Unduck in the Dock: call
   status, the shortcuts, the island style and Open at Login. Closing the window
   takes it out of the Dock again; Unduck keeps running. ⌘Q quits it.
@@ -266,3 +272,9 @@ decision. Kept for re-measuring on new OS builds. See `phase0/README.md`.
   can't be helped - a documented dead zone.
 - Screen-share audio, browser-hosted calls (Meet in the same browser as media),
   and dynamic-duck handling are out of scope for v1.
+- macOS has no way to read the duck, so Unduck infers it from the call's
+  microphone. If FaceTime changes its duck mid-call while the microphone keeps
+  running (screen sharing may), the background comes out louder than it should
+  and Unduck can't tell. `⌘ + Volume Down` brings it back.
+- Calls, mic changes and rebuilds are logged, and the logs persist:
+  `log show --last 1h --predicate 'subsystem == "io.github.sidpad03.unduck"'`.

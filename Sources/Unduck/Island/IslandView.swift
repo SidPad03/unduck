@@ -4,7 +4,7 @@ import SwiftUI
 final class IslandViewModel: ObservableObject {
     @Published var metrics = IslandMetrics(hasNotch: false, notchWidth: IslandMetrics.virtualNotchWidth,
                                            bandHeight: IslandMetrics.fallbackMenuBarHeight)
-    @Published var style: IslandStyle = .compact
+    @Published var style: IslandStyle = .bar
     @Published var content: IslandContent = .level(BackgroundLevel.full)
     @Published var isOpen = false
 }
@@ -46,8 +46,8 @@ struct IslandView: View {
 
     var body: some View {
         let m = model.metrics
-        let size = m.size(style: model.style, content: model.content, open: model.isOpen)
-        let radius = m.bottomRadius(style: model.style, open: model.isOpen)
+        let size = m.size(content: model.content, open: model.isOpen)
+        let radius = m.bottomRadius(open: model.isOpen)
         IslandShape(bottomRadius: radius)
             .fill(Color.black)
             .frame(width: size.width + 2 * IslandMetrics.earRadius, height: size.height)
@@ -57,8 +57,8 @@ struct IslandView: View {
                     .opacity(model.isOpen ? 1 : 0)
                     .scaleEffect(model.isOpen ? 1 : 0.86, anchor: .top)
             }
-            // Content leaving during a change of style fades out inside the
-            // island as it shrinks, never on the desktop below it.
+            // Content leaving as the island changes size fades out inside it,
+            // never on the desktop below it.
             .clipShape(IslandShape(bottomRadius: radius))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(.white)
@@ -68,18 +68,27 @@ struct IslandView: View {
 
     @ViewBuilder
     private func content(band: CGFloat) -> some View {
-        switch (model.style, model.content) {
-        case (.compact, .level(let level)):
+        switch model.content {
+        case .level(let level):
             HStack(spacing: 0) {
                 SpeakerGlyph(level: level).font(.system(size: 14, weight: .semibold))
                 Spacer(minLength: 0)
-                LevelBar(fraction: fraction(level), height: 5).frame(width: 44)
+                switch model.style {
+                case .bar:
+                    LevelBar(fraction: fraction(level), height: 5).frame(width: 44)
+                case .percentage:
+                    Text("\(BackgroundLevel.percent(level))%")
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText(value: Double(level)))
+                        .frame(width: 44, alignment: .trailing)
+                }
             }
             .padding(.leading, 18)
             .padding(.trailing, 16)
             .frame(height: band)
 
-        case (.compact, .failed):
+        case .failed:
             HStack(spacing: 0) {
                 HStack(spacing: 6) {
                     WarningGlyph().font(.system(size: 12))
@@ -90,46 +99,6 @@ struct IslandView: View {
             }
             .padding(.horizontal, 16)
             .frame(height: band)
-
-        case (.expanded, .level(let level)):
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Background").font(.system(size: 12, weight: .semibold)).opacity(0.92)
-                    Spacer(minLength: 0)
-                    Text(level == 0 ? "Off" : "\(BackgroundLevel.percent(level))%")
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .contentTransition(.numericText(value: Double(level)))
-                        .opacity(0.6)
-                }
-                .padding(.horizontal, 16)
-                .frame(height: band)
-
-                HStack(spacing: 12) {
-                    SpeakerGlyph(level: level).font(.system(size: 16, weight: .semibold)).frame(width: 22)
-                    LevelBar(fraction: fraction(level), height: 6)
-                }
-                .padding(.horizontal, 22)
-                .frame(height: IslandMetrics.dropHeight - 6)
-            }
-
-        case (.expanded, .failed):
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Unduck").font(.system(size: 12, weight: .semibold)).opacity(0.92)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 16)
-                .frame(height: band)
-
-                HStack(spacing: 10) {
-                    WarningGlyph().font(.system(size: 16))
-                    Text("Couldn’t restore background audio").font(.system(size: 13, weight: .medium))
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 22)
-                .frame(height: IslandMetrics.dropHeight - 6)
-            }
         }
     }
 

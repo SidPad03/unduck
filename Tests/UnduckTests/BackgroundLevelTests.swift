@@ -27,6 +27,19 @@ struct BackgroundLevelTests {
         }
     }
 
+    @Test("With the duck gone, full level is unity and the rest sit where they did on the call")
+    func afterTheCall() {
+        // What the gain releases to when the call's mic stops: the level the
+        // user was hearing, now that the system no longer takes 25 dB off.
+        #expect(BackgroundLevel.gain(level: 16, duckDB: 0) == 1)
+        #expect(abs(20 * log10f(BackgroundLevel.gain(level: 8, duckDB: 0)) - -20) < 1e-3)
+        #expect(BackgroundLevel.gain(level: 0, duckDB: 0) == 0)
+        for level in 1...16 {
+            let inCall = 20 * log10f(BackgroundLevel.gain(level: level, duckDB: duck)) - duck
+            #expect(abs(20 * log10f(BackgroundLevel.gain(level: level, duckDB: 0)) - inCall) < 1e-3)
+        }
+    }
+
     @Test("Out-of-range levels clamp rather than overshoot")
     func clamps() {
         #expect(BackgroundLevel.gain(level: 40, duckDB: duck) == BackgroundLevel.gain(level: 16, duckDB: duck))

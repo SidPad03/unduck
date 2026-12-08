@@ -37,28 +37,26 @@ struct IslandMetricsTests {
 
     @Test("Closed, the island is the notch, or nothing at all")
     func closed() {
-        #expect(notched.size(style: .compact, content: .level(8), open: false) == CGSize(width: 196, height: 32))
-        #expect(external.size(style: .expanded, content: .level(8), open: false).height == 0)
-        #expect(external.bottomRadius(style: .expanded, open: false) == 0)
+        #expect(notched.size(content: .level(8), open: false) == CGSize(width: 196, height: 32))
+        #expect(external.size(content: .level(8), open: false).height == 0)
+        #expect(external.bottomRadius(open: false) == 0)
     }
 
-    @Test("Compact stays at menu-bar height; expanded drops below it")
+    @Test("Open, it grows sideways and stays at menu-bar height")
     func open() {
         for m in [notched, external] {
-            let compact = m.size(style: .compact, content: .level(12), open: true)
-            let expanded = m.size(style: .expanded, content: .level(12), open: true)
-            #expect(compact.height == m.bandHeight)
-            #expect(expanded.height == m.bandHeight + IslandMetrics.dropHeight)
-            #expect(compact.width > m.notchWidth)
-            #expect(expanded.width > compact.width)
+            let level = m.size(content: .level(12), open: true)
+            #expect(level.height == m.bandHeight)
+            #expect(level.width > m.notchWidth)
+            #expect(m.size(content: .failed, open: true).height == m.bandHeight)
         }
     }
 
-    @Test("Every open state fits the panel, ears included", arguments: IslandStyle.allCases)
-    func fitsCanvas(style: IslandStyle) {
+    @Test("Every open state fits the panel, ears included")
+    func fitsCanvas() {
         for m in [notched, external] {
             for content in [IslandContent.level(16), .failed] {
-                let size = m.size(style: style, content: content, open: true)
+                let size = m.size(content: content, open: true)
                 #expect(size.width + 2 * IslandMetrics.earRadius <= m.canvasSize.width)
                 #expect(size.height <= m.canvasSize.height)
             }
@@ -68,9 +66,14 @@ struct IslandMetricsTests {
     @Test("Corners never exceed half the island's height")
     func radii() {
         for m in [notched, external] {
-            #expect(m.bottomRadius(style: .compact, open: true) <= m.bandHeight / 2)
-            #expect(m.bottomRadius(style: .expanded, open: true)
-                    <= (m.bandHeight + IslandMetrics.dropHeight) / 2)
+            #expect(m.bottomRadius(open: true) <= m.bandHeight / 2)
         }
+    }
+
+    @Test("Bar and percentage are the two styles, and a 0.2.0 setting falls back to the bar")
+    func styles() {
+        #expect(IslandStyle.allCases == [.bar, .percentage])
+        #expect(IslandStyle(rawValue: "compact") == nil)
+        #expect(IslandStyle(rawValue: "expanded") == nil)
     }
 }
