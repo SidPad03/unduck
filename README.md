@@ -54,6 +54,9 @@ keyboard:
   audio - everything except the call - in sixteen steps, like the system volume.
   The top step is as loud as before the call; the bottom is silence. Your Mac's
   own volume doesn't move. Outside a call the keys are left to macOS.
+- **⌘ + Mute** silences the background for the call and brings it back at the
+  same level; so does any ⌘ + Volume press, as with the system's own keys. It
+  fades rather than cuts, and each call starts unmuted.
 - Each press shows a **Dynamic Island**-style indicator that grows out of the
   notch (or out of the top of the screen on a Mac without one), stays at
   menu-bar height, and folds back away a moment later. It shows the level as a
@@ -80,7 +83,7 @@ Sources/
     CallDetector.swift  polls FaceTime mic activity, debounced
     AppModel.swift      state machine, settings, launch-at-login, device/format-change rebuild
     BackgroundLevel.swift  the sixteen background steps -> linear gain (and 0.1.x migration)
-    VolumeKeyMonitor.swift  CGEvent tap for ⌘ + Volume (needs Accessibility), on its own thread
+    VolumeKeyMonitor.swift  CGEvent tap for ⌘ + Volume and ⌘ + Mute (needs Accessibility), on its own thread
     Island/             the notch HUD: geometry, borderless panel, SwiftUI shape + content
     SettingsWindow.swift  the window, and the Dock icon that comes and goes with it
     SettingsView.swift  the window's SwiftUI content
@@ -152,8 +155,8 @@ it won't ask again.
 ### First run
 - The window asks you to **allow Unduck to use the volume keys**: click **Open
   System Settings…** and switch Unduck on under Privacy & Security ›
-  Accessibility. An app needs that permission to catch ⌘ + Volume before the
-  system does; Unduck listens for nothing else.
+  Accessibility. An app needs that permission to catch ⌘ + Volume and ⌘ + Mute
+  before the system does; Unduck listens for nothing else.
 - On the first call, macOS prompts for **System Audio Recording** - allow it (this
   is what lets Unduck capture and re-inject media audio; it's never recorded or sent anywhere).
 - Turn on **Open at Login** if you want it always on, and pick an **Island style**.

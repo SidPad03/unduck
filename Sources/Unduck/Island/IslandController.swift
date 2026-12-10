@@ -97,6 +97,7 @@ final class IslandController {
         let text: String
         switch content {
         case .level(let level): text = level == 0 ? "Background off" : "Background \(BackgroundLevel.percent(level)) percent"
+        case .muted: text = "Background muted"
         case .failed: text = "Couldn’t restore background audio"
         }
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,

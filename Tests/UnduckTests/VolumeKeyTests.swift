@@ -21,6 +21,15 @@ struct VolumeKeyTests {
         #expect(downUp?.isDown == false)
     }
 
+    @Test("Mute, pressed and released")
+    func mute() {
+        let down = VolumeKeyEvent(subtype: 8, data1: data1(key: 7, state: 0xA))
+        #expect(down?.key == .mute)
+        #expect(down?.isDown == true)
+        #expect(VolumeKeyEvent(subtype: 8, data1: data1(key: 7, state: 0xB))?.isDown == false)
+        #expect(VolumeKeyEvent(subtype: 8, data1: data1(key: 7, state: 0xA, isRepeat: true))?.isRepeat == true)
+    }
+
     @Test("Holding the key auto-repeats")
     func repeats() {
         let held = VolumeKeyEvent(subtype: 8, data1: data1(key: 1, state: 0xA, isRepeat: true))
@@ -29,7 +38,7 @@ struct VolumeKeyTests {
     }
 
     @Test("Other media keys and other subtypes are left alone",
-          arguments: [(8, 7), (8, 16), (8, 3), (7, 0)])  // mute, play, brightness, wrong subtype
+          arguments: [(8, 16), (8, 3), (8, 14), (7, 0), (7, 7)])  // play, brightness, eject, wrong subtype
     func ignores(subtype: Int, key: Int) {
         #expect(VolumeKeyEvent(subtype: Int16(subtype), data1: data1(key: key, state: 0xA)) == nil)
     }

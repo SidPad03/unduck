@@ -69,15 +69,19 @@ struct IslandView: View {
     @ViewBuilder
     private func content(band: CGFloat) -> some View {
         switch model.content {
-        case .level(let level):
+        // One branch for both, so muting and unmuting animate the same views
+        // instead of swapping them out.
+        case .level(let level), .muted(let level):
+            let muted = model.content == .muted(level)
             HStack(spacing: 0) {
-                SpeakerGlyph(level: level).font(.system(size: 14, weight: .semibold))
+                SpeakerGlyph(level: muted ? 0 : level).font(.system(size: 14, weight: .semibold))
                 Spacer(minLength: 0)
                 switch model.style {
                 case .bar:
-                    LevelBar(fraction: fraction(level), height: 5).frame(width: 44)
+                    // Muted, the bar keeps the level it will come back to, dimmed.
+                    LevelBar(fraction: fraction(level), height: 5, dimmed: muted).frame(width: 44)
                 case .percentage:
-                    Text("\(BackgroundLevel.percent(level))%")
+                    Text(muted ? "Muted" : "\(BackgroundLevel.percent(level))%")
                         .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText(value: Double(level)))
@@ -128,16 +132,18 @@ private struct WarningGlyph: View {
 private struct LevelBar: View {
     let fraction: Double
     let height: CGFloat
+    var dimmed = false
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.22))
-                Capsule().fill(Color.white)
+                Capsule().fill(Color.white.opacity(dimmed ? 0.4 : 1))
                     .frame(width: fraction > 0 ? max(height, geo.size.width * fraction) : 0)
             }
         }
         .frame(height: height)
         .animation(.easeOut(duration: 0.15), value: fraction)
+        .animation(.easeOut(duration: 0.15), value: dimmed)
     }
 }

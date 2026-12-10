@@ -4,9 +4,9 @@ import os
 
 private let log = Logger(subsystem: "io.github.sidpad03.unduck", category: "VolumeKeys")
 
-enum VolumeKey: Hashable { case up, down }
+enum VolumeKey: Hashable { case up, down, mute }
 
-/// A volume key press, decoded from an `NX_SYSDEFINED` event.
+/// A Volume Up, Volume Down or Mute press, decoded from an `NX_SYSDEFINED` event.
 ///
 /// The media keys are not ordinary key events. They arrive as system-defined
 /// events of subtype 8 (`NX_SUBTYPE_AUX_CONTROL_BUTTONS`), with the key and its
@@ -21,8 +21,9 @@ struct VolumeKeyEvent: Equatable {
     static let auxControlButtons: Int16 = 8         // NX_SUBTYPE_AUX_CONTROL_BUTTONS
     static let soundUpKeyCode = 0                   // NX_KEYTYPE_SOUND_UP
     static let soundDownKeyCode = 1                 // NX_KEYTYPE_SOUND_DOWN
+    static let muteKeyCode = 7                      // NX_KEYTYPE_MUTE
 
-    /// Nil for anything that is not Volume Up or Volume Down.
+    /// Nil for anything that is not Volume Up, Volume Down or Mute.
     init?(subtype: Int16, data1: Int) {
         guard subtype == Self.auxControlButtons else { return nil }
         let keyCode = (data1 & 0xFFFF_0000) >> 16
@@ -30,6 +31,7 @@ struct VolumeKeyEvent: Equatable {
         switch keyCode {
         case Self.soundUpKeyCode: key = .up
         case Self.soundDownKeyCode: key = .down
+        case Self.muteKeyCode: key = .mute
         default: return nil
         }
         switch (flags & 0xFF00) >> 8 {
@@ -42,13 +44,13 @@ struct VolumeKeyEvent: Equatable {
 
     /// ⌘ alone. ⌥, ⇧ and ⌃ combinations keep their system meanings (⌥ opens
     /// Sound settings, ⇧⌥ steps in quarters), so those pass through. Fn is
-    /// allowed: on a laptop it can be what turns F11 and F12 into volume keys.
+    /// allowed: on a laptop it can be what turns F10 to F12 into volume keys.
     static func isCommandOnly(_ flags: CGEventFlags) -> Bool {
         flags.contains(.maskCommand) && flags.isDisjoint(with: [.maskShift, .maskAlternate, .maskControl])
     }
 }
 
-/// Catches ⌘ + Volume Up/Down before the system sees them.
+/// Catches ⌘ + Volume Up/Down and ⌘ + Mute before the system sees them.
 ///
 /// A Carbon hot key can't register a media key, so this is a CGEvent tap. It
 /// has to be an active tap, not a listen-only one, to swallow the keystroke so
@@ -61,6 +63,8 @@ struct VolumeKeyEvent: Equatable {
 final class VolumeKeyMonitor {
     /// One call per step (a press or an auto-repeat): +1 or -1. Main queue.
     var onStep: ((Int) -> Void)?
+    /// One call per press of Mute; holding it doesn't repeat. Main queue.
+    var onMute: (() -> Void)?
 
     /// Whether ⌘ + Volume is ours right now. Read on the tap thread.
     private let intercepting = OSAllocatedUnfairLock(initialState: false)
@@ -146,8 +150,17 @@ final class VolumeKeyMonitor {
             return Unmanaged.passUnretained(event)
         }
         swallowed.insert(press.key)
-        let delta = press.key == .up ? 1 : -1
-        DispatchQueue.main.async { [weak self] in self?.onStep?(delta) }
+        switch press.key {
+        case .up, .down:
+            let delta = press.key == .up ? 1 : -1
+            DispatchQueue.main.async { [weak self] in self?.onStep?(delta) }
+        case .mute:
+            // A held toggle would flicker between muted and not, so a repeat
+            // is swallowed and does nothing.
+            if !press.isRepeat {
+                DispatchQueue.main.async { [weak self] in self?.onMute?() }
+            }
+        }
         return nil
     }
 }

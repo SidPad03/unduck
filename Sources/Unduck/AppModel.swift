@@ -93,6 +93,11 @@ final class AppModel: ObservableObject {
     /// in-call level to the normal one. Cancelled if anything else happens first.
     private var easeBackWork: DispatchWorkItem?
 
+    /// ⌘ + Mute. The background goes silent but keeps its level, so unmuting
+    /// brings back what was playing. It lasts for the call and isn't saved:
+    /// every call starts at the chosen level, unmuted.
+    private var muted = false
+
     /// Main-thread view of whether the audio graph is up. The router builds and
     /// tears down asynchronously, so it can't be asked synchronously.
     private var routerRunning = false
@@ -135,6 +140,7 @@ final class AppModel: ObservableObject {
         installDeviceListener()
 
         keys.onStep = { [weak self] delta in self?.step(delta) }
+        keys.onMute = { [weak self] in self?.toggleMute() }
         refreshVolumeKeyAccess()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.updater.check(interactive: false) }
@@ -155,10 +161,27 @@ final class AppModel: ObservableObject {
     // MARK: background level and the island
 
     /// ⌘ + Volume. The island shows even at the ends of the range, so a press
-    /// never goes unanswered.
+    /// never goes unanswered. As with the system's own keys, a press while
+    /// muted unmutes, one step up or down from where the level was.
     private func step(_ delta: Int) {
+        setMuted(false)
         level = BackgroundLevel.clamp(level + delta)
         island.show(.level(level), style: islandStyle)
+    }
+
+    /// ⌘ + Mute.
+    private func toggleMute() {
+        setMuted(!muted)
+        island.show(muted ? .muted(level) : .level(level), style: islandStyle)
+    }
+
+    /// Going quiet is quick and coming back is gentler, but neither is a jump.
+    /// With the call's mic down the gain is already heading back to normal,
+    /// and the mic coming back picks up the new state.
+    private func setMuted(_ on: Bool) {
+        guard muted != on else { return }
+        muted = on
+        if micLive { router.setGain(callGain, dbPerSecond: on ? Ramp.mute : Ramp.step) }
     }
 
     /// Picking a style in the settings window shows it straight away.
@@ -197,8 +220,11 @@ final class AppModel: ObservableObject {
 
     // MARK: call handling
 
+    /// What the background plays at: the chosen level, or silence while muted.
+    private var audibleLevel: Int { muted ? 0 : level }
+
     /// The background gain for the current level while the system is ducking.
-    private var callGain: Float { BackgroundLevel.gain(level: level, duckDB: duckDB) }
+    private var callGain: Float { BackgroundLevel.gain(level: audibleLevel, duckDB: duckDB) }
 
     private func handleCall(active: Bool, comm: [AudioObjectID]) {
         let starting = active && !isOnCall
@@ -209,6 +235,7 @@ final class AppModel: ObservableObject {
                 // The system has just ducked everything. The graph takes over at
                 // that ducked level and restores from there.
                 micLive = true
+                muted = false   // a ⌘ + Mute tried out in the window doesn't carry into a call
                 cancelEaseBack()
                 router.setGain(callGain, dbPerSecond: Ramp.restore)
             }
@@ -221,6 +248,9 @@ final class AppModel: ObservableObject {
         } else {
             armFailedThisCall = false
             micLive = false
+            // The gain is already on its way back to normal (or about to be
+            // handed back), so this changes nothing anyone hears.
+            muted = false
             disarm()
         }
     }
@@ -243,7 +273,7 @@ final class AppModel: ObservableObject {
             router.setGain(callGain, dbPerSecond: Ramp.restore)
             return
         }
-        router.setGain(BackgroundLevel.gain(level: level, duckDB: 0), dbPerSecond: Ramp.release)
+        router.setGain(BackgroundLevel.gain(level: audibleLevel, duckDB: 0), dbPerSecond: Ramp.release)
         let easeBack = DispatchWorkItem { [weak self] in
             guard let self, !self.micLive else { return }
             self.router.setGain(1, dbPerSecond: Ramp.restore)

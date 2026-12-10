@@ -52,10 +52,17 @@ struct IslandMetricsTests {
         }
     }
 
+    @Test("Muting doesn't resize the island")
+    func muting() {
+        for m in [notched, external] {
+            #expect(m.size(content: .muted(12), open: true) == m.size(content: .level(12), open: true))
+        }
+    }
+
     @Test("Every open state fits the panel, ears included")
     func fitsCanvas() {
         for m in [notched, external] {
-            for content in [IslandContent.level(16), .failed] {
+            for content in [IslandContent.level(16), .muted(16), .failed] {
                 let size = m.size(content: content, open: true)
                 #expect(size.width + 2 * IslandMetrics.earRadius <= m.canvasSize.width)
                 #expect(size.height <= m.canvasSize.height)

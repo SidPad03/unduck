@@ -62,7 +62,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Allow Unduck to use the volume keys")
                     .font(.system(size: 13, weight: .semibold))
-                Text("Turn on Unduck in Privacy & Security › Accessibility. It only listens for ⌘ + Volume.")
+                Text("Turn on Unduck in Privacy & Security › Accessibility. It only listens for ⌘ + Volume and ⌘ + Mute.")
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -87,6 +87,8 @@ struct SettingsView: View {
                 ShortcutRow(title: "Raise background audio", symbol: "speaker.wave.3.fill", keyName: "Volume Up")
                 separator
                 ShortcutRow(title: "Lower background audio", symbol: "speaker.wave.1.fill", keyName: "Volume Down")
+                separator
+                ShortcutRow(title: "Mute background audio", symbol: "speaker.slash.fill", keyName: "Mute")
             }
             .groupStyle()
             Text("Changes everything except the call. Your Mac’s own volume stays where it is.")

@@ -11,6 +11,8 @@ enum IslandStyle: String, CaseIterable {
 
 enum IslandContent: Equatable {
     case level(Int)
+    /// Muted with ⌘ + Mute, keeping the level that unmuting brings back.
+    case muted(Int)
     /// Background audio could not be restored on this call.
     case failed
 }
@@ -55,10 +57,11 @@ struct IslandMetrics: Equatable {
 
     /// How far the island reaches past each side of the notch. Content lives in
     /// these wings: nothing can be drawn under the camera. The bar and a
-    /// percentage take the same room, so switching styles doesn't resize it.
+    /// percentage take the same room, so switching styles doesn't resize it,
+    /// and neither does muting.
     func wing(content: IslandContent) -> CGFloat {
         switch content {
-        case .level:  return 64
+        case .level, .muted: return 64
         case .failed: return 112
         }
     }

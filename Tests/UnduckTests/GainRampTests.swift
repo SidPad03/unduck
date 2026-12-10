@@ -57,7 +57,7 @@ struct GainRampTests {
     }
 
     @Test("Ramps move at their rate in dB, whatever the distance",
-          arguments: [Ramp.step, Ramp.restore, Ramp.release, Ramp.handBack])
+          arguments: [Ramp.step, Ramp.mute, Ramp.restore, Ramp.release, Ramp.handBack])
     func linearInDB(rate: Float) {
         let state = makeState(gain: 1)
         defer { state.deallocate() }
@@ -101,6 +101,25 @@ struct GainRampTests {
         let gains = render(state, frames: seconds(0.6))
         #expect(abs(gains[0] - UNDUCK_GAIN_FLOOR) < 1e-6)  // not stuck at zero forever
         #expect(state.pointee.currentGain == 1)
+    }
+
+    @Test("⌘ + Mute is silent within half a second, and unmuting fades back in")
+    func mute() {
+        let full = BackgroundLevel.gain(level: 16, duckDB: 25)
+        let state = makeState(gain: full)
+        defer { state.deallocate() }
+
+        unduck_set_gain(state, 0, Ramp.mute)
+        let out = render(state, frames: seconds(0.45))
+        #expect(dB(out[seconds(0.125)]) < 25 - 19.9)       // the first 20 dB in an eighth of a second
+        #expect(state.pointee.currentGain == 0)
+
+        unduck_set_gain(state, full, Ramp.step)
+        let back = render(state, frames: seconds(1.0))
+        #expect(abs(back[0] - UNDUCK_GAIN_FLOOR) < 1e-6)   // from the floor, not straight back to full
+        #expect(zip(back, back.dropFirst()).allSatisfy { $1 >= $0 })
+        #expect(back[seconds(0.4)] < full / 10)              // still well short of full partway
+        #expect(state.pointee.currentGain == full)
     }
 
     @Test("The ramp keeps time through samples the tap didn't cover")

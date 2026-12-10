@@ -16,6 +16,10 @@ private let log = Logger(subsystem: "io.github.sidpad03.unduck", category: "Audi
 enum Ramp {
     /// ⌘ + Volume: one 2.5 dB step in about 30 ms. Direct, but not a click.
     static let step: Float = 80
+    /// ⌘ + Mute, going silent: from the full level to the floor (the duck's
+    /// 25 dB plus the floor's 40) in about 0.4 s, the first 20 dB of it in an
+    /// eighth of a second. Unmuting comes back at `step`, the gentler of the two.
+    static let mute: Float = 160
     /// Restoring background audio once a call is up (or a graph is rebuilt),
     /// and easing back to normal once it is over: the duck's 25 dB in ~1.7 s.
     static let restore: Float = 15
